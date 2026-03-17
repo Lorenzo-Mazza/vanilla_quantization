@@ -1,0 +1,10 @@
+[project]
+name = "vanilla-quantization"
+version = "0.1.0"
+description = "Just debugging"
+requires-python = ">=3.13"
+dependencies = [
+    "numpy>=2.4.2",
+    "torch>=2.10.0",
+    "torchao>=0.16.0",
+]
