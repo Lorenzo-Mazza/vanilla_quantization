@@ -1,4 +1,5 @@
 import os
+os.environ["TORCHINDUCTOR_FREEZING"] = "1"
 import time
 import warnings
 
@@ -6,11 +7,15 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.export import export
+from torchao.quantization.pt2e.lowering import lower_pt2e_quantized_to_x86
 from torchao.quantization.pt2e.quantize_pt2e import prepare_pt2e, convert_pt2e
 from torchao.quantization.pt2e.quantizer.x86_inductor_quantizer import (
     X86InductorQuantizer,
     get_default_x86_inductor_quantization_config,
 )
+import torch._inductor.config as config
+config.cpp_wrapper = True
+
 
 warnings.filterwarnings("ignore")
 
@@ -89,11 +94,11 @@ class TransformerDecoder(nn.Module):
 class MockPolicy(nn.Module):
     def __init__(self):
         super().__init__()
-        self.rgb_encoder = CNNEncoder(in_channels=3, embed_dim=256)
-        self.hand_encoder = CNNEncoder(in_channels=3, embed_dim=256)
-        self.token_embed = nn.Embedding(1000, 256)
-        self.fuse = nn.Linear(256 * 3, 256)
-        self.decoder = TransformerDecoder(embed_dim=256, num_heads=8, num_layers=6)
+        self.rgb_encoder = CNNEncoder(in_channels=3, embed_dim=1024)
+        self.hand_encoder = CNNEncoder(in_channels=3, embed_dim=1024)
+        self.token_embed = nn.Embedding(1000, 1024)
+        self.fuse = nn.Linear(1024 * 3, 1024)
+        self.decoder = TransformerDecoder(embed_dim=1024, num_heads=8, num_layers=16)
 
     def forward(self, agentview_rgb, eye_in_hand_rgb, token_ids):
         rgb_feat = self.rgb_encoder(agentview_rgb)
@@ -108,8 +113,8 @@ print(f"Params: {sum(p.numel() for p in model.parameters()):,}")
 print(f"Conv2d: {sum(1 for _, m in model.named_modules() if isinstance(m, nn.Conv2d))}")
 print(f"Linear: {sum(1 for _, m in model.named_modules() if isinstance(m, nn.Linear))}")
 
-agentview = torch.randn(1, 1, 3, 64, 64)
-eye_in_hand = torch.randn(1, 1, 3, 64, 64)
+agentview = torch.randn(128, 1, 3, 64, 64)
+eye_in_hand = torch.randn(128, 1, 3, 64, 64)
 token_ids = torch.randint(0, 1000, (1, 10))
 example_inputs = (agentview, eye_in_hand, token_ids)
 
@@ -125,6 +130,7 @@ with torch.no_grad():
         prepared(*calib)
 
 quantized = convert_pt2e(prepared)
+#quantized = lower_pt2e_quantized_to_x86(quantized, example_inputs)
 
 conv_nodes = [n for n in quantized.graph.nodes if n.op == "call_function" and "conv2d" in str(n.target)]
 linear_nodes = [n for n in quantized.graph.nodes if n.op == "call_function" and "linear" in str(n.target)]
@@ -160,7 +166,7 @@ with torch.no_grad():
     compiled_quant(*example_inputs)
 
 n_warmup = 20
-n_runs = 100
+n_runs = 10
 with torch.no_grad():
     for _ in range(n_warmup):
         compiled_float(*example_inputs)
@@ -176,7 +182,7 @@ with torch.no_grad():
         compiled_quant(*example_inputs)
     quant_time = (time.perf_counter() - t0) / n_runs
 
-print(f"\nLatency ({n_runs} runs, batch_size=1):")
+print(f"\nLatency ({n_runs} runs ):")
 print(f"  Float32: {float_time*1000:.2f} ms")
 print(f"  Int8:    {quant_time*1000:.2f} ms")
 print(f"  Speedup: {float_time/quant_time:.2f}x")
